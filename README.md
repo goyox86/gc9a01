@@ -52,6 +52,9 @@ Vendor commands, such as gamma and voltages, work only after `INREGEN1` and then
 `INREGEN2`. Put both first in `PANEL_INIT`, or call `open_vendor_gate()` to send
 them after `build()`.
 
+The driver draws from column 0. It has no offset for smaller panels that are
+wired to the middle of the controller's 240 columns.
+
 The default sequence turns color inversion on, as IPS panels usually need. If
 yours does not, send `commands::INVOFF` after `build()`.
 

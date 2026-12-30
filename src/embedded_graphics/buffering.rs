@@ -198,7 +198,8 @@ where
 {
     /// Flush only the dirty region of the framebuffer to the display.
     ///
-    /// If nothing has been drawn since the last flush, this is a no-op.
+    /// The region is widened by up to 3 pixels a side, so that its rows are whole
+    /// 32-bit words. If nothing is dirty, this is a no-op.
     pub fn flush(&mut self) -> DriverResult<(), IFACE, RST> {
         if self.buffer.dirty.is_clean() {
             return Ok(());
@@ -305,13 +306,13 @@ where
             .mark_all(self.config.width, self.config.height);
     }
 
-    /// Returns `true` if no draw operations have occurred since the last flush.
+    /// Whether nothing is dirty, so [`flush`](Self::flush) has nothing to send.
     pub fn is_clean(&self) -> bool {
         self.buffer.dirty.is_clean()
     }
 
     /// Flush a rectangular sub-region of the framebuffer, `x_end` and `y_end`
-    /// included.
+    /// included. It must lie within the display.
     ///
     /// The dirty region stays as it was, so the next [`flush`](Self::flush) may
     /// send these pixels again.

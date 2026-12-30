@@ -23,7 +23,8 @@
 //!
 //! The recommended mode for most applications. All `DrawTarget` operations
 //! automatically track the rectangle they modified. `flush()`
-//! sends only that rectangle, with no allocation: one slice when it spans
+//! sends only that rectangle, widened by up to 3 pixels a side so that its rows
+//! are whole 32-bit words, with no allocation: one slice when it spans
 //! whole rows, otherwise its rows gathered a few at a time.
 //! If nothing changed, `flush()` is a no-op.
 //!
@@ -76,6 +77,9 @@ use embedded_hal::delay::DelayNs;
 // ---------------------------------------------------------------------------
 
 /// Display dimensions in pixels.
+///
+/// The display starts at the controller's column 0 and row 0. There is no
+/// offset for smaller panels wired to the middle of its columns.
 #[derive(Debug, Clone, Copy)]
 pub struct DisplaySize {
     /// Pixels per row.
@@ -134,9 +138,9 @@ pub trait ControllerInterface {
     /// One window's pixels may arrive over several calls: a flush of part of
     /// each row makes many. The implementation must send RAMWR (0x2C) only for
     /// the first pixels after a command, as it goes back to the window's start,
-    /// and continue from there in later chunks and calls, with RAMWRC (0x3C)
-    /// if the transfer was ended. It also handles any transport-level chunking
-    /// (e.g. DMA size limits).
+    /// and continue from there in later chunks and calls. Raising CS between
+    /// bytes only pauses the write. It also handles any transport-level
+    /// chunking (e.g. DMA size limits).
     fn send_pixels(&mut self, pixels: &[u8]) -> Result<(), Self::Error>;
 }
 
@@ -425,7 +429,9 @@ where
         self.send_pixels(pixels)
     }
 
-    /// Enter sleep mode.
+    /// Enter sleep mode, and wait the 5 ms the next command needs.
+    ///
+    /// Wait 120 ms before [`sleep_out`](Self::sleep_out).
     pub fn sleep_in<DELAY>(&mut self, delay: &mut DELAY) -> DriverResult<(), IFACE, RST>
     where
         DELAY: DelayNs,
@@ -435,7 +441,8 @@ where
         Ok(())
     }
 
-    /// Exit sleep mode.
+    /// Exit sleep mode, and wait the 120 ms that [`sleep_in`](Self::sleep_in)
+    /// needs.
     pub fn sleep_out<DELAY>(&mut self, delay: &mut DELAY) -> DriverResult<(), IFACE, RST>
     where
         DELAY: DelayNs,
