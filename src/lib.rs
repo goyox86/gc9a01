@@ -9,13 +9,13 @@
 //!
 //! ## Buffering modes
 //!
-//! The builder defaults to an **unbuffered** instance. Three additional modes
-//! are available when the `embedded-graphics` feature is enabled (default):
+//! Without a mode, the builder makes a driver without `embedded-graphics`
+//! drawing. Three modes add it, with the `embedded-graphics` feature (default):
 //!
 //! | Mode | Type | RAM | `DrawTarget` | Flush |
 //! |------|------|-----|-------------|-------|
-//! | Unbuffered (default) | `Gc9a01<I, R>` | 0 | No | `send_pixels()` |
-//! | Unbuffered DrawTarget | `Gc9a01<I, R, Unbuffered<C>>` | 1 row | Yes (fallible) | Each draw -> HW |
+//! | None | `Gc9a01<I, R>` | 0 | No | `send_pixels()` |
+//! | Unbuffered | `Gc9a01<I, R, Unbuffered<C>>` | 1 row | Yes (fallible) | Each draw -> HW |
 //! | **Single-buffered** | `Gc9a01<I, R, Buffered<C>>` | 1x FB | Yes (infallible) | `flush()` (dirty-aware) |
 //! | **Double-buffered** | `Gc9a01<I, R, DoubleBuffered<C>>` | 2x FB | Yes (infallible) | `swap_buffers()` + `flush_front()` |
 //!
@@ -191,8 +191,8 @@ impl ColorMode {
 /// Generic over:
 /// - `IFACE`: communication interface ([`ControllerInterface`])
 /// - `RST`: reset pin ([`ResetInterface`])
-/// - `BUF`: buffer state — `()` for unbuffered (default), or a buffered
-///   variant from the `embedded_graphics` module when the feature is enabled.
+/// - `BUF`: `()` for no drawing (default), or `Unbuffered`, `Buffered` or
+///   `DoubleBuffered`, with the `embedded-graphics` feature.
 pub struct Gc9a01<IFACE, RST, BUF = ()>
 where
     IFACE: ControllerInterface,
@@ -211,9 +211,9 @@ where
 
 /// Builder for [`Gc9a01`].
 ///
-/// Defaults to an unbuffered instance. With the `embedded-graphics` feature,
-/// call `.buffered()`, `.double_buffered()`, or `.unbuffered()` before
-/// `.build()` to opt into a `DrawTarget`-capable variant.
+/// Makes a driver without `embedded-graphics` drawing, unless you call
+/// `.buffered()`, `.double_buffered()` or `.unbuffered()` before `.build()`.
+/// These need the `embedded-graphics` feature.
 pub struct Gc9a01Builder<IFACE, RST, BUF = ()>
 where
     IFACE: ControllerInterface,

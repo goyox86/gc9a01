@@ -20,7 +20,7 @@ It needs `alloc`.
 
 ```toml
 [dependencies]
-gc9a01 = { git = "https://github.com/goyox86/gc9a01" }
+gc9a01 = "0.3"
 ```
 
 ```rust,ignore
@@ -122,6 +122,10 @@ for the first pixels after a command, and continue from there in later calls.
 
 Based on the design of
 [sh8601-rs](https://github.com/theembeddedrustacean/sh8601-rs).
+
+Versions 0.1 and 0.2 of this crate are
+[Sam Kent's driver](https://github.com/samjkent/gc9a01). Thanks to Sam for the crate
+name.
 
 ## License
 
