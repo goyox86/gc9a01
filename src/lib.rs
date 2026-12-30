@@ -1,7 +1,7 @@
-//! # GC9A01 Driver Crate
+//! # GC9A01A Driver Crate
 //!
-//! An `embedded-graphics` compatible driver for the Galaxycore GC9A01A
-//! a-Si TFT-LCD single-chip driver (240×240, RGB, round 1.28″).
+//! An `embedded-graphics` compatible driver for the GalaxyCore GC9A01A TFT-LCD
+//! display controller (240x240, 262K color).
 //!
 //! The driver is generic over the communication interface and reset pin,
 //! allowing it to work with SPI or any other bus by implementing
@@ -10,48 +10,43 @@
 //! ## Buffering modes
 //!
 //! The builder defaults to an **unbuffered** instance. Three additional modes
-//! are available when the `embedded-graphics` cargo feature is enabled
-//! (default):
+//! are available when the `embedded-graphics` feature is enabled (default):
 //!
 //! | Mode | Type | RAM | `DrawTarget` | Flush |
 //! |------|------|-----|-------------|-------|
 //! | Unbuffered (default) | `Gc9a01<I, R>` | 0 | No | `send_pixels()` |
-//! | Unbuffered DrawTarget | `Gc9a01<I, R, Unbuffered<C>>` | 0 | Yes (fallible) | Each draw -> HW |
-//! | **Single-buffered** | `Gc9a01<I, R, Buffered<C>>` | 1× FB | Yes (infallible) | `flush()` (dirty-aware) |
-//! | **Double-buffered** | `Gc9a01<I, R, DoubleBuffered<C>>` | 2× FB | Yes (infallible) | `swap_buffers()` + `flush_front()` |
-//!
-//! A 240×240 RGB565 framebuffer is ~115 KiB — manageable on most MCUs but
-//! worth budgeting for on tighter targets.
+//! | Unbuffered DrawTarget | `Gc9a01<I, R, Unbuffered<C>>` | 1 row | Yes (fallible) | Each draw -> HW |
+//! | **Single-buffered** | `Gc9a01<I, R, Buffered<C>>` | 1x FB | Yes (infallible) | `flush()` (dirty-aware) |
+//! | **Double-buffered** | `Gc9a01<I, R, DoubleBuffered<C>>` | 2x FB | Yes (infallible) | `swap_buffers()` + `flush_front()` |
 //!
 //! ## Single-buffered with dirty tracking
 //!
 //! The recommended mode for most applications. All `DrawTarget` operations
-//! write to the internal framebuffer and automatically track which rows were
-//! modified. [`flush()`](Gc9a01::flush) sends only the dirty band — a single
-//! contiguous slice with no allocation. If nothing changed, `flush()` is a
-//! no-op.
+//! automatically track the rectangle they modified. `flush()`
+//! sends only that rectangle, with no allocation: one slice when it spans
+//! whole rows, otherwise its rows gathered a few at a time.
+//! If nothing changed, `flush()` is a no-op.
 //!
 //! ```ignore
 //! let mut display = Gc9a01::builder(iface, reset, size)
-//!     .with_init_commands(&PANEL_INIT)
+//!     .with_init_commands(PANEL_INIT)
 //!     .buffered::<Rgb565>(Framebuffer::heap::<FB_SIZE>())
 //!     .build(ColorMode::Rgb565, &mut delay)?;
 //!
 //! Circle::new(Point::new(100, 100), 50)
 //!     .into_styled(PrimitiveStyle::with_fill(Rgb565::RED))
-//!     .draw(&mut display)?;
-//! display.flush()?;  // sends only the affected rows
+//!     .draw(&mut display)
+//!     .unwrap(); // cannot fail
+//! display.flush()?;  // sends only the affected rectangle
 //! ```
 //!
 //! ## Init commands
 //!
-//! The GC9A01's vendor (Level 3) commands are gated by the
-//! [`commands::INREGEN1`] / [`commands::INREGEN2`] sequence and tend to be
-//! panel-specific (gamma, frame rate, charge-pump dividers). Pass your
-//! panel's init table via [`Gc9a01Builder::with_init_commands`]. If you
-//! omit it, the driver falls back to a minimal MIPI DCS sequence
-//! (SWRESET / SLPOUT / COLMOD / MADCTL / DISPON) which gets pixels on
-//! screen on most modules but skips the vendor gamma/power tuning.
+//! The default sequence leaves the vendor settings, such as gamma and voltages,
+//! at their reset values. Pass your panel's with
+//! [`with_init_commands`](Gc9a01Builder::with_init_commands). The controller
+//! accepts them only after [`INREGEN1`](commands::INREGEN1) and
+//! [`INREGEN2`](commands::INREGEN2).
 //!
 //! ## Platform access
 //!
@@ -59,9 +54,10 @@
 //! [`ControllerInterface`] for platform-specific operations (e.g.
 //! non-blocking DMA flush) that go beyond the trait's synchronous API.
 //!
-//! See [`commands`] for the full register set from the datasheet.
+//! See [`commands`] for the register set from the datasheet.
 
 #![no_std]
+#![warn(missing_docs)]
 
 extern crate alloc;
 
@@ -80,22 +76,21 @@ use embedded_hal::delay::DelayNs;
 // ---------------------------------------------------------------------------
 
 /// Display dimensions in pixels.
-///
-/// The GC9A01 is fixed at 240×240 panel resolution (Section 1, p.6 of the
-/// datasheet) but `DisplaySize` is kept generic so this driver also works
-/// with crop windows / sub-screens defined via [`set_window`](Gc9a01::set_window).
 #[derive(Debug, Clone, Copy)]
 pub struct DisplaySize {
+    /// Pixels per row.
     pub width: u16,
+    /// Number of rows.
     pub height: u16,
 }
 
 impl DisplaySize {
+    /// A display of `width` by `height` pixels.
     pub const fn new(width: u16, height: u16) -> Self {
         Self { width, height }
     }
 
-    /// Native panel resolution: 240 × 240.
+    /// All of the controller's 240x240 pixels.
     pub const NATIVE: Self = Self::new(240, 240);
 }
 
@@ -106,8 +101,11 @@ impl DisplaySize {
 /// Driver errors, generic over interface and reset error types.
 #[derive(Debug)]
 pub enum DriverError<InterfaceError, ResetError> {
+    /// The [`ControllerInterface`] failed.
     InterfaceError(InterfaceError),
+    /// The [`ResetInterface`] failed.
     ResetError(ResetError),
+    /// The settings do not fit together; the text says why.
     InvalidConfiguration(&'static str),
 }
 
@@ -119,15 +117,9 @@ pub type DriverResult<T, IFACE, RST> =
 // Interface traits
 // ---------------------------------------------------------------------------
 
-/// Communication interface for the GC9A01 (4-line SPI, 8080-I/II parallel, etc.).
-///
-/// On 4-line SPI (the typical wiring for most GC9A01 modules) implementations
-/// drive a DC pin low for command bytes and high for data, and a CS pin
-/// around each transaction. `send_pixels` should send [`commands::RAMWR`]
-/// (0x2C) for the first chunk after a fresh window setup, and
-/// [`commands::RAMWRC`] (0x3C) for any continuation chunks needed for
-/// transport-level chunking (e.g. DMA size limits).
+/// Communication interface for the GC9A01A (SPI, parallel, etc.).
 pub trait ControllerInterface {
+    /// What a failed transfer returns.
     type Error;
 
     /// Send a command byte with no data.
@@ -138,27 +130,25 @@ pub trait ControllerInterface {
 
     /// Send pixel data to the display RAM.
     ///
-    /// Called after [`set_window`](Gc9a01::set_window) has defined the
-    /// target region via CASET/RASET. The implementation must send RAMWR
-    /// (0x2C) for the first chunk and RAMWRC (0x3C) for subsequent chunks,
-    /// handling any transport-level chunking (e.g. DMA size limits).
+    /// Called after `set_window()` has defined the target region via CASET/RASET.
+    /// One window's pixels may arrive over several calls: a flush of part of
+    /// each row makes many. The implementation must send RAMWR (0x2C) only for
+    /// the first pixels after a command, as it goes back to the window's start,
+    /// and continue from there in later chunks and calls, with RAMWRC (0x3C)
+    /// if the transfer was ended. It also handles any transport-level chunking
+    /// (e.g. DMA size limits).
     fn send_pixels(&mut self, pixels: &[u8]) -> Result<(), Self::Error>;
 }
 
-/// Hardware reset control for the GC9A01.
-///
-/// The Seeed Round Display for XIAO does **not** wire RESX to a host pin;
-/// the driver relies on the software-reset path during init. If your panel
-/// also lacks a hardware reset line, supply a no-op [`ResetInterface`]
-/// implementation (e.g. `Infallible`-erroring `Ok(())`).
+/// Hardware reset control for the GC9A01A.
 pub trait ResetInterface {
+    /// What a failed reset returns.
     type Error;
 
     /// Perform the hardware reset sequence.
     ///
-    /// Per the GC9A01 datasheet (Section 7, AC characteristics): pull
-    /// RESX low for ≥ 10 µs, then high, then wait ≥ 120 ms before
-    /// sending commands.
+    /// Pull RESX low for at least 10 µs, then high, then wait 120 ms. For
+    /// boards that do not connect it, do nothing.
     fn reset(&mut self) -> Result<(), Self::Error>;
 }
 
@@ -166,16 +156,16 @@ pub trait ResetInterface {
 // Color mode
 // ---------------------------------------------------------------------------
 
-/// Pixel color format for the controller's COLMOD register
-/// (Section 6.2.22, p.135 of the datasheet).
+/// Pixel color format for the controller's COLMOD register.
 pub enum ColorMode {
-    /// 16-bit RGB565 (COLMOD parameter 0x55)
+    /// 16-bit RGB565 (COLMOD 0x55)
     Rgb565,
-    /// 18-bit RGB666 (COLMOD parameter 0x66 — chip default)
+    /// 18-bit RGB666 (COLMOD 0x66)
     Rgb666,
 }
 
 impl ColorMode {
+    /// Bytes each pixel takes on the bus and in a framebuffer.
     pub const fn bytes_per_pixel(&self) -> usize {
         match self {
             ColorMode::Rgb565 => 2,
@@ -183,6 +173,7 @@ impl ColorMode {
         }
     }
 
+    /// The parameter for [`COLMOD`](commands::COLMOD).
     pub const fn colmod_param(&self) -> u8 {
         match self {
             ColorMode::Rgb565 => commands::COLMOD_RGB565,
@@ -195,7 +186,7 @@ impl ColorMode {
 // Driver
 // ---------------------------------------------------------------------------
 
-/// Driver for the GC9A01 a-Si TFT-LCD single-chip driver.
+/// Driver for the GC9A01A TFT-LCD display controller.
 ///
 /// Generic over:
 /// - `IFACE`: communication interface ([`ControllerInterface`])
@@ -244,9 +235,8 @@ where
     /// Provide a custom init command sequence.
     ///
     /// Each entry is `(command, &data, delay_ms)`. The caller is responsible
-    /// for the complete sequence including the [`commands::INREGEN1`] /
-    /// [`commands::INREGEN2`] vendor-register gate, gamma blocks, COLMOD,
-    /// SLPOUT, and DISPON.
+    /// for the complete sequence including sleep-out, COLMOD, and display-on;
+    /// the color mode passed to `build()` is not sent.
     pub fn with_init_commands(mut self, commands: &'static [(u8, &'static [u8], u16)]) -> Self {
         self.init_commands = Some(commands);
         self
@@ -258,7 +248,7 @@ where
     IFACE: ControllerInterface,
     RST: ResetInterface,
 {
-    /// Build an unbuffered driver instance (no `DrawTarget`).
+    /// Build a driver without `embedded-graphics` drawing.
     pub fn build<DELAY>(
         self,
         color: ColorMode,
@@ -328,13 +318,9 @@ fn run_init<IFACE: ControllerInterface, DELAY: DelayNs>(
             }
         }
     } else {
-        // Minimal fallback init (no vendor gamma / power tuning). Most GC9A01
-        // modules in the wild need the full vendor sequence to look right —
-        // pass it via `with_init_commands(...)` for production use.
         interface.send_command_with_data(commands::COLMOD, &[color.colmod_param()])?;
-        delay.delay_ms(5);
         interface.send_command_with_data(commands::MADCTL, &[0x00])?;
-        interface.send_command(commands::INVON)?; // GC9A01 panels typically need this
+        interface.send_command(commands::INVON)?;
         interface.send_command(commands::SLPOUT)?;
         delay.delay_ms(120);
         interface.send_command(commands::DISPON)?;
@@ -355,15 +341,10 @@ where
     /// Create a builder.
     ///
     /// ```ignore
-    /// let display = Gc9a01::builder(iface, reset, DisplaySize::NATIVE)
-    ///     .with_init_commands(&MY_PANEL_INIT)
+    /// let display = Gc9a01::builder(iface, reset, size)
     ///     .build(ColorMode::Rgb565, &mut delay)?;
     /// ```
-    pub fn builder(
-        interface: IFACE,
-        reset: RST,
-        config: DisplaySize,
-    ) -> Gc9a01Builder<IFACE, RST> {
+    pub fn builder(interface: IFACE, reset: RST, config: DisplaySize) -> Gc9a01Builder<IFACE, RST> {
         Gc9a01Builder {
             interface,
             reset,
@@ -397,11 +378,7 @@ where
     }
 
     /// Send a command with data parameters.
-    pub fn send_command_with_data(
-        &mut self,
-        cmd: u8,
-        data: &[u8],
-    ) -> DriverResult<(), IFACE, RST> {
+    pub fn send_command_with_data(&mut self, cmd: u8, data: &[u8]) -> DriverResult<(), IFACE, RST> {
         self.interface
             .send_command_with_data(cmd, data)
             .map_err(DriverError::InterfaceError)
@@ -478,20 +455,23 @@ where
         self.send_command(commands::DISPON)
     }
 
-    /// Set MADCTL (orientation, RGB/BGR order, scan direction).
-    /// See [`commands::madctl`] for bit constants.
+    /// Set MADCTL (orientation, RGB/BGR order, scan direction), from the bits in
+    /// [`commands::madctl`].
     pub fn set_madctl(&mut self, value: u8) -> DriverResult<(), IFACE, RST> {
         self.send_command_with_data(commands::MADCTL, &[value])
     }
 
-    /// Set display brightness (0x00-0xFF).
+    /// Set the brightness (0x00-0xFF) of a backlight the controller drives.
+    ///
+    /// [`WRCTRLD`](commands::WRCTRLD) turns that control on. It is off after a
+    /// reset.
     pub fn set_brightness(&mut self, value: u8) -> DriverResult<(), IFACE, RST> {
         self.send_command_with_data(commands::WRDISBV, &[value])
     }
 
-    /// Open the vendor (Level 3) command gate. Must be called before any
-    /// of the F0/F1/F2/F3 (gamma) or C1/C3/C4/C9/A7 (power) commands. See
-    /// Section 6.4.8 / 6.4.9 of the datasheet.
+    /// Let the controller accept the vendor commands, from
+    /// [`PWCTRL7`](commands::PWCTRL7) to [`SET_GAMMA4`](commands::SET_GAMMA4).
+    /// Only a reset ends this.
     pub fn open_vendor_gate(&mut self) -> DriverResult<(), IFACE, RST> {
         self.send_command(commands::INREGEN1)?;
         self.send_command(commands::INREGEN2)
