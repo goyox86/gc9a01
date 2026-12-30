@@ -1,5 +1,6 @@
 [package]
 edition = "2024"
+rust-version = "1.88"
 name = "gc9a01"
 version = "0.3.0"
 description = "A Rust driver for the GalaxyCore GC9A01A TFT-LCD display controller"

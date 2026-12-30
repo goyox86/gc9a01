@@ -92,7 +92,8 @@ pub const RAMWRC: u8 = 0x3C;
 pub const PTLAR: u8 = 0x30;
 
 /// Vertical Scrolling Definition (Section 6.2.15, p.120).
-/// Parameters: TFA, VSA, BFA — top fixed area, scroll area, bottom fixed.
+/// Parameters: `TFA[15:8]`, `TFA[7:0]`, `VSA[15:8]`, `VSA[7:0]` (lines in the top
+/// fixed area and in the scroll area).
 pub const VSCRDEF: u8 = 0x33;
 
 /// Vertical Scrolling Start Address (Section 6.2.19, p.130).
@@ -198,7 +199,7 @@ pub const DFC: u8 = 0xB6;
 pub const TECTRL: u8 = 0xBA;
 
 /// Interface Control / IFCTRL (Section 6.3.5, p.163).
-/// 1 parameter: `DM[1:0]`, RM, RIM.
+/// 1 parameter: `DM[1:0]`, RM, RIM, with 0xC0 for the upper bits.
 pub const IFCTRL: u8 = 0xF6;
 
 // ---------------------------------------------------------------------------
@@ -212,7 +213,7 @@ pub const IFCTRL: u8 = 0xF6;
 pub const PWCTRL1: u8 = 0xC1;
 
 /// Power Control 7, the VCORE voltage (Section 6.4.7, p.171).
-/// 1 parameter: `vdd_ad[3:0]`.
+/// 1 parameter: `vdd_ad[3:0]`, with 0x40 for the upper bits. 0x48 after a reset.
 pub const PWCTRL7: u8 = 0xA7;
 
 /// Power Control 2, the VREG1A and VREG1B voltages (Section 6.4.4, p.168).
