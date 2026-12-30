@@ -1,4 +1,4 @@
-//! Framebuffer management, dirty-band tracking, and buffer marker types.
+//! Framebuffer management, dirty-rectangle tracking, and buffer marker types.
 
 extern crate alloc;
 
@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use core::marker::PhantomData;
 
 use super::Gc9a01Color;
-use crate::{ControllerInterface, DriverError, DriverResult, ResetInterface, Gc9a01};
+use crate::{ControllerInterface, DriverError, DriverResult, Gc9a01, ResetInterface};
 
 // ---------------------------------------------------------------------------
 // Framebuffer
@@ -14,16 +14,20 @@ use crate::{ControllerInterface, DriverError, DriverResult, ResetInterface, Gc9a
 
 /// Holds either a static or heap-allocated framebuffer.
 pub enum Framebuffer {
+    /// Borrowed for the rest of the program, such as from a `static`.
     Static(&'static mut [u8]),
+    /// Allocated; see [`heap`](Self::heap).
     Heap(Box<[u8]>),
 }
 
 impl Framebuffer {
     /// Allocate a zeroed heap framebuffer of `N` bytes.
     pub fn heap<const N: usize>() -> Self {
-        Framebuffer::Heap(Box::new([0u8; N]))
+        // Not `Box::new([0; N])`, which may build the array on the stack.
+        Framebuffer::Heap(alloc::vec![0u8; N].into_boxed_slice())
     }
 
+    /// The bytes, to write to.
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
         match self {
             Framebuffer::Static(arr) => arr,
@@ -31,6 +35,7 @@ impl Framebuffer {
         }
     }
 
+    /// The bytes.
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Framebuffer::Static(arr) => arr,
@@ -38,10 +43,12 @@ impl Framebuffer {
         }
     }
 
+    /// Size in bytes.
     pub fn len(&self) -> usize {
         self.as_slice().len()
     }
 
+    /// Whether it has no bytes at all.
     pub fn is_empty(&self) -> bool {
         self.as_slice().is_empty()
     }
@@ -60,31 +67,44 @@ impl core::ops::DerefMut for Framebuffer {
     }
 }
 
+/// The whole frame at the start of a framebuffer, which may be larger.
+fn frame<COLOR: Gc9a01Color>(framebuffer: &[u8], display: crate::DisplaySize) -> &[u8] {
+    &framebuffer[..display.width as usize * display.height as usize * COLOR::BYTES_PER_PIXEL]
+}
+
 /// Compute framebuffer size in bytes for a given display and color mode.
-pub const fn framebuffer_size(
-    display: crate::DisplaySize,
-    color: crate::ColorMode,
-) -> usize {
+pub const fn framebuffer_size(display: crate::DisplaySize, color: crate::ColorMode) -> usize {
     (display.width as usize) * (display.height as usize) * color.bytes_per_pixel()
 }
 
 // ---------------------------------------------------------------------------
-// Dirty band tracker
+// Dirty rectangle tracker
 // ---------------------------------------------------------------------------
 
-/// Tracks the dirty vertical band of the framebuffer.
+/// Bytes of the stack buffer [`flush`](Gc9a01::flush) gathers a partial
+/// rectangle's rows in.
+const FLUSH_STAGE: usize = 2048;
+
+#[repr(align(4))]
+struct Stage([u8; FLUSH_STAGE]);
+
+/// Tracks the dirty rectangle of the framebuffer, inclusive.
 ///
 /// When `y_min > y_max` the region is clean (nothing to flush).
-/// Draw operations expand the band; [`flush`](Gc9a01::flush) resets it.
+/// Draw operations expand it; [`flush`](Gc9a01::flush) resets it.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DirtyBand {
+pub(crate) struct DirtyRect {
+    pub(crate) x_min: u16,
+    pub(crate) x_max: u16,
     pub(crate) y_min: u16,
     pub(crate) y_max: u16,
 }
 
-impl DirtyBand {
+impl DirtyRect {
     pub fn clean() -> Self {
         Self {
+            x_min: u16::MAX,
+            x_max: 0,
             y_min: u16::MAX,
             y_max: 0,
         }
@@ -96,15 +116,21 @@ impl DirtyBand {
     }
 
     #[inline]
-    pub fn mark(&mut self, y_start: u16, y_end: u16) {
+    pub fn mark(&mut self, x_start: u16, x_end: u16, y_start: u16, y_end: u16) {
+        self.x_min = self.x_min.min(x_start);
+        self.x_max = self.x_max.max(x_end);
         self.y_min = self.y_min.min(y_start);
         self.y_max = self.y_max.max(y_end);
     }
 
     #[inline]
-    pub fn mark_all(&mut self, height: u16) {
-        self.y_min = 0;
-        self.y_max = height - 1;
+    pub fn mark_all(&mut self, width: u16, height: u16) {
+        *self = Self {
+            x_min: 0,
+            x_max: width - 1,
+            y_min: 0,
+            y_max: height - 1,
+        };
     }
 
     #[inline]
@@ -117,18 +143,18 @@ impl DirtyBand {
 // Buffer marker types
 // ---------------------------------------------------------------------------
 
-/// Single-buffered mode with dirty-band tracking.
+/// Single-buffered mode with dirty-rectangle tracking.
 ///
 /// All `DrawTarget` operations write to the internal framebuffer and
-/// automatically track which rows were modified.
-/// [`flush()`](Gc9a01::flush) sends only the dirty band.
+/// automatically track the rectangle they modified.
+/// [`flush()`](Gc9a01::flush) sends only that rectangle.
 pub struct Buffered<COLOR: Gc9a01Color = embedded_graphics_core::pixelcolor::Rgb565> {
     pub(crate) data: Framebuffer,
-    pub(crate) dirty: DirtyBand,
+    pub(crate) dirty: DirtyRect,
     pub(crate) _color: PhantomData<COLOR>,
 }
 
-/// Double-buffered mode for DMA overlap.
+/// Double-buffered mode: one frame can be sent while the next is drawn.
 ///
 /// Drawing goes to the back buffer; [`swap_buffers()`](Gc9a01::swap_buffers)
 /// exchanges front and back, then [`flush_front()`](Gc9a01::flush_front)
@@ -155,7 +181,8 @@ impl<COLOR: Gc9a01Color> DoubleBuffered<COLOR> {
 
 /// Unbuffered `DrawTarget` — each draw sends pixels directly to the display.
 ///
-/// Zero RAM cost, but every draw call is a hardware transaction.
+/// No framebuffer, but every draw call is a hardware transaction, and area
+/// fills allocate one row of pixels.
 pub struct Unbuffered<COLOR: Gc9a01Color = embedded_graphics_core::pixelcolor::Rgb565> {
     pub(crate) _color: PhantomData<COLOR>,
 }
@@ -177,18 +204,61 @@ where
             return Ok(());
         }
 
-        let y_min = self.buffer.dirty.y_min;
-        let y_max = self.buffer.dirty.y_max;
-        let bpp = COLOR::BYTES_PER_PIXEL;
-        let stride = self.config.width as usize * bpp;
-
-        self.set_window(0, y_min, self.config.width - 1, y_max)?;
-
-        let start = y_min as usize * stride;
-        let end = (y_max as usize + 1) * stride;
-        self.interface
-            .send_pixels(&self.buffer.data[start..end])
-            .map_err(DriverError::InterfaceError)?;
+        let DirtyRect {
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+        } = self.buffer.dirty;
+        // Rows that start and end on a word: memcpy goes a byte at a time
+        // otherwise on some targets.
+        let unit = match COLOR::BYTES_PER_PIXEL % 4 {
+            0 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        let x_min = x_min & !(unit - 1);
+        let x_max = (x_max | (unit - 1)).min(self.config.width - 1);
+        let stride = self.config.width as usize * COLOR::BYTES_PER_PIXEL;
+        self.set_window(x_min, y_min, x_max, y_max)?;
+        if x_min > 0 || x_max < self.config.width - 1 {
+            // Part of each row: the rows' slices, gathered into a few sends,
+            // as each send has a cost of its own.
+            let row = (x_max - x_min + 1) as usize * COLOR::BYTES_PER_PIXEL;
+            let mut stage = Stage([0; FLUSH_STAGE]);
+            let stage = &mut stage.0;
+            let mut len = 0;
+            for y in y_min..=y_max {
+                let start = y as usize * stride + x_min as usize * COLOR::BYTES_PER_PIXEL;
+                let slice = &self.buffer.data[start..start + row];
+                if len + row > FLUSH_STAGE && len > 0 {
+                    self.interface
+                        .send_pixels(&stage[..len])
+                        .map_err(DriverError::InterfaceError)?;
+                    len = 0;
+                }
+                if row > FLUSH_STAGE {
+                    self.interface
+                        .send_pixels(slice)
+                        .map_err(DriverError::InterfaceError)?;
+                } else {
+                    stage[len..len + row].copy_from_slice(slice);
+                    len += row;
+                }
+            }
+            if len > 0 {
+                self.interface
+                    .send_pixels(&stage[..len])
+                    .map_err(DriverError::InterfaceError)?;
+            }
+        } else {
+            // Whole rows are one contiguous slice.
+            let start = y_min as usize * stride;
+            let end = (y_max as usize + 1) * stride;
+            self.interface
+                .send_pixels(&self.buffer.data[start..end])
+                .map_err(DriverError::InterfaceError)?;
+        }
 
         self.buffer.dirty.reset();
         Ok(())
@@ -198,7 +268,7 @@ where
     pub fn full_flush(&mut self) -> DriverResult<(), IFACE, RST> {
         self.set_window(0, 0, self.config.width - 1, self.config.height - 1)?;
         self.interface
-            .send_pixels(&self.buffer.data)
+            .send_pixels(frame::<COLOR>(&self.buffer.data, self.config))
             .map_err(DriverError::InterfaceError)?;
         self.buffer.dirty.reset();
         Ok(())
@@ -214,14 +284,25 @@ where
         self.buffer.data.as_slice()
     }
 
-    /// Mark a vertical band as dirty.
+    /// Mark a vertical band of whole rows as dirty, `y_end` included.
+    ///
+    /// Rows past the display are ignored, as is a band that ends before it
+    /// starts.
     pub fn mark_dirty(&mut self, y_start: u16, y_end: u16) {
-        self.buffer.dirty.mark(y_start, y_end);
+        let y_end = y_end.min(self.config.height - 1);
+        if y_start > y_end {
+            return;
+        }
+        self.buffer
+            .dirty
+            .mark(0, self.config.width - 1, y_start, y_end);
     }
 
     /// Mark the entire framebuffer as dirty.
     pub fn mark_all_dirty(&mut self) {
-        self.buffer.dirty.mark_all(self.config.height);
+        self.buffer
+            .dirty
+            .mark_all(self.config.width, self.config.height);
     }
 
     /// Returns `true` if no draw operations have occurred since the last flush.
@@ -229,7 +310,11 @@ where
         self.buffer.dirty.is_clean()
     }
 
-    /// Flush a rectangular sub-region of the framebuffer.
+    /// Flush a rectangular sub-region of the framebuffer, `x_end` and `y_end`
+    /// included.
+    ///
+    /// The dirty region stays as it was, so the next [`flush`](Self::flush) may
+    /// send these pixels again.
     pub fn partial_flush(
         &mut self,
         x_start: u16,
@@ -273,19 +358,19 @@ where
         self.buffer.back_idx ^= 1;
     }
 
-    /// Flush the front buffer to the display.
+    /// Flush the whole front buffer to the display.
     pub fn flush_front(&mut self) -> DriverResult<(), IFACE, RST> {
         self.set_window(0, 0, self.config.width - 1, self.config.height - 1)?;
         self.interface
-            .send_pixels(self.buffer.front())
+            .send_pixels(frame::<COLOR>(self.buffer.front(), self.config))
             .map_err(DriverError::InterfaceError)
     }
 
-    /// Flush the back buffer to the display.
+    /// Flush the whole back buffer to the display, without swapping.
     pub fn flush(&mut self) -> DriverResult<(), IFACE, RST> {
         self.set_window(0, 0, self.config.width - 1, self.config.height - 1)?;
         self.interface
-            .send_pixels(self.buffer.back())
+            .send_pixels(frame::<COLOR>(self.buffer.back(), self.config))
             .map_err(DriverError::InterfaceError)
     }
 

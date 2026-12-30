@@ -1,14 +1,11 @@
-// GC9A01A Command Set
-// Reference: GC9A01 Datasheet V1.0 Preliminary, Galaxycore, 2019-07-02
-// Document: LCD-DST-3014, 192 pages.
-//
-// Section 6.1 — Command List (p.91–96)
-//   * Regulative Command Set — standard MIPI DCS, p.91–93
-//   * Extended Command Set   — GC9A01-specific level-2, p.94
-//   * Inter Command Set      — vendor level-3 (gated by INREGEN1/2), p.94–96
-// Section 6.2 — Description of Level 1 Command (p.97–151)
-// Section 6.3 — Description of Level 2 Command (p.153–163)
-// Section 6.4 — Description of Level 3 Command (p.164–180)
+//! GC9A01A command set.
+//!
+//! Reference: GC9A01 Datasheet V1.0 Preliminary, GalaxyCore, 2019/07/02.
+//!
+//! Section and page numbers are the datasheet's. Level 1 commands (standard MIPI
+//! DCS) are in section 6.2, level 2 in 6.3 and level 3, the vendor commands, in
+//! 6.4. The controller accepts level 3 commands only after [`INREGEN1`] and
+//! [`INREGEN2`].
 
 // ---------------------------------------------------------------------------
 // Read commands (Section 6.2.x — host reads back from GRAM/registers)
@@ -33,10 +30,12 @@ pub const RDID3: u8 = 0xDC;
 // Power / sleep control (Section 6.2.x — Level 1)
 // ---------------------------------------------------------------------------
 
-/// Enter Sleep Mode (Section 6.2.3, p.101) — also called SLPIN.
+/// Enter Sleep Mode (Section 6.2.3, p.101). Wait 5 ms before the next command, or
+/// 120 ms before [`SLPOUT`].
 pub const SLPIN: u8 = 0x10;
 
-/// Sleep Out Mode (Section 6.2.4, p.103). Wait ≥ 120 ms before next command.
+/// Sleep Out Mode (Section 6.2.4, p.103). Wait 5 ms before the next command, or
+/// 120 ms before [`SLPIN`].
 pub const SLPOUT: u8 = 0x11;
 
 /// Partial Mode ON (Section 6.2.5, p.105)
@@ -72,11 +71,13 @@ pub const IDMON: u8 = 0x39;
 // ---------------------------------------------------------------------------
 
 /// Column Address Set / CASET (Section 6.2.11, p.111).
-/// Parameters: SC[15:8] SC[7:0] EC[15:8] EC[7:0] (start/end column, 0..239).
+/// Parameters: `SC[15:8]`, `SC[7:0]`, `EC[15:8]`, `EC[7:0]` (start and end
+/// column, 0 to 239).
 pub const CASET: u8 = 0x2A;
 
 /// Page (Row) Address Set / RASET (Section 6.2.12, p.113).
-/// Parameters: SP[15:8] SP[7:0] EP[15:8] EP[7:0] (start/end row, 0..239).
+/// Parameters: `SP[15:8]`, `SP[7:0]`, `EP[15:8]`, `EP[7:0]` (start and end
+/// row, 0 to 239).
 pub const RASET: u8 = 0x2B;
 
 /// Memory Write / RAMWR (Section 6.2.13, p.115). Pixel data follows.
@@ -87,7 +88,7 @@ pub const RAMWR: u8 = 0x2C;
 pub const RAMWRC: u8 = 0x3C;
 
 /// Partial Area (Section 6.2.14, p.117).
-/// Parameters: SR[15:8] SR[7:0] ER[15:8] ER[7:0].
+/// Parameters: `SR[15:8]`, `SR[7:0]`, `ER[15:8]`, `ER[7:0]`.
 pub const PTLAR: u8 = 0x30;
 
 /// Vertical Scrolling Definition (Section 6.2.15, p.120).
@@ -109,7 +110,7 @@ pub const TEOFF: u8 = 0x34;
 pub const TEON: u8 = 0x35;
 
 /// Set Tear Scanline (Section 6.2.24, p.140).
-/// 2 parameters: STS[8] STS[7:0].
+/// 2 parameters: `STS[8]`, `STS[7:0]`.
 pub const TEARSET: u8 = 0x44;
 
 /// Get Scanline (Section 6.2.25, p.142). Read-only.
@@ -120,7 +121,7 @@ pub const GETSCAN: u8 = 0x45;
 // ---------------------------------------------------------------------------
 
 /// Memory Access Control / MADCTL (Section 6.2.18, p.127).
-/// Single parameter byte controls scan direction + colour order:
+/// 1 parameter, the scan direction and color order; see [`madctl`]:
 ///
 /// | Bit | Field | Meaning |
 /// |-----|-------|---------|
@@ -128,31 +129,36 @@ pub const GETSCAN: u8 = 0x45;
 /// | 6 | MX  | Column address order (0 = left→right) |
 /// | 5 | MV  | Row/column exchange (0 = normal) |
 /// | 4 | ML  | Vertical refresh order |
-/// | 3 | BGR | RGB-BGR order (0 = RGB) |
+/// | 3 | BGR | Color filter of the panel (0 = RGB, 1 = BGR) |
 /// | 2 | MH  | Horizontal refresh order |
-/// | 1-0 | — | Don't care |
+/// | 1-0 | — | 0 |
 pub const MADCTL: u8 = 0x36;
 
-/// Convenience MADCTL bit constants (Section 6.2.18, p.127).
+/// Bits of the [`MADCTL`] parameter (Section 6.2.18, p.127).
 pub mod madctl {
+    /// Row address order
     pub const MY: u8 = 0x80;
+    /// Column address order
     pub const MX: u8 = 0x40;
+    /// Row and column exchange
     pub const MV: u8 = 0x20;
+    /// Vertical refresh order
     pub const ML: u8 = 0x10;
+    /// For a panel with a BGR color filter
     pub const BGR: u8 = 0x08;
+    /// Horizontal refresh order
     pub const MH: u8 = 0x04;
 }
 
 /// Pixel Format Set / COLMOD (Section 6.2.22, p.135).
-/// Single parameter byte: DPI[6:4] DBI[2:0]. Both fields use the same encoding:
-///   0b101 (5) = 16-bit RGB565
-///   0b110 (6) = 18-bit RGB666
+/// 1 parameter: `DPI[2:0]` in bits 6-4 for the RGB interface and `DBI[2:0]` in
+/// bits 2-0 for the others. See [`COLMOD_RGB565`] and [`COLMOD_RGB666`].
 pub const COLMOD: u8 = 0x3A;
 
-/// COLMOD parameter for 16-bit RGB565 (DPI=5, DBI=5) → 0x55.
+/// [`COLMOD`] parameter for 16 bits per pixel
 pub const COLMOD_RGB565: u8 = 0x55;
 
-/// COLMOD parameter for 18-bit RGB666 (DPI=6, DBI=6) → 0x66 (chip default).
+/// [`COLMOD`] parameter for 18 bits per pixel, the value after a reset
 pub const COLMOD_RGB666: u8 = 0x66;
 
 // ---------------------------------------------------------------------------
@@ -160,11 +166,13 @@ pub const COLMOD_RGB666: u8 = 0x66;
 // ---------------------------------------------------------------------------
 
 /// Write Display Brightness / WRDISBV (Section 6.2.26, p.143).
-/// Single parameter: DBV[7:0].
+/// 1 parameter: `DBV[7:0]`. It has no effect until [`WRCTRLD`] turns brightness
+/// control on.
 pub const WRDISBV: u8 = 0x51;
 
 /// Write CTRL Display / WRCTRLD (Section 6.2.27, p.145).
-/// Single parameter: BCTRL DD BL bits.
+/// 1 parameter: BCTRL (0x20), brightness control; DD (0x08), dimming; BL (0x04),
+/// backlight.
 pub const WRCTRLD: u8 = 0x53;
 
 // ---------------------------------------------------------------------------
@@ -172,73 +180,72 @@ pub const WRCTRLD: u8 = 0x53;
 // ---------------------------------------------------------------------------
 
 /// RGB Interface Signal Control (Section 6.3.1, p.153).
-/// 1 parameter: RCM[1:0] VSPL HSPL DPL EPL.
+/// 1 parameter: `RCM[1:0]`, VSPL, HSPL, DPL, EPL.
 pub const RGBCTRL: u8 = 0xB0;
 
 /// Blanking Porch Control / PORCTRL (Section 6.3.2, p.156).
-/// 3 parameters: VFP[3:0], VBP[6:0], HBP[4:0].
+/// 3 parameters: `VFP[6:0]`, `VBP[6:0]` and `HBP[4:0]`, which must be sent but has
+/// no effect.
 pub const PORCTRL: u8 = 0xB5;
 
 /// Display Function Control / DFC (Section 6.3.3, p.158).
-/// 3 parameters: 0x00, GS|SS|SM, NL[5:0].
+/// Parameters: a first byte that has no effect, then GS (0x40) and SS (0x20), then
+/// `NL[5:0]`.
 pub const DFC: u8 = 0xB6;
 
 /// Tearing Effect Control (Section 6.3.4, p.161).
-/// 1 parameter: te_pol|te_width[6:0].
+/// 1 parameter: `te_pol`, `te_width[6:0]`.
 pub const TECTRL: u8 = 0xBA;
 
 /// Interface Control / IFCTRL (Section 6.3.5, p.163).
-/// 2 parameters.
+/// 1 parameter: `DM[1:0]`, RM, RIM.
 pub const IFCTRL: u8 = 0xF6;
 
 // ---------------------------------------------------------------------------
 // Inter Command Set (Section 6.4 — Level 3 commands, p.164–180)
 //
-// The Level 3 command set is gated: the chip only accepts these commands
-// after both [`INREGEN1`] (0xFE) and [`INREGEN2`] (0xEF) have been sent in
-// that order. Skip the gate and the writes are silently dropped.
+// Accepted only after INREGEN1 (0xFE) and then INREGEN2 (0xEF).
 // ---------------------------------------------------------------------------
 
-/// Power Criterion Control / Power Control 7 (Section 6.4.7, p.171, also 6.4.x at p.167).
-/// Note: datasheet labels both "Power Control 1 (C1h)" in the TOC and
-/// "Power Criterion Control" in the command-list table — same opcode.
-/// 1 parameter: vcire bit.
+/// Power Control 1 (Section 6.4.3, p.167).
+/// 1 parameter: VCIRE (0x02), to use the external reference voltage.
 pub const PWCTRL1: u8 = 0xC1;
 
-/// Vcore Voltage Control / Power Control 7 (Section 6.4.7, p.171 — table label A7h).
-/// 1 parameter: vdd_ad[3:0].
+/// Power Control 7, the VCORE voltage (Section 6.4.7, p.171).
+/// 1 parameter: `vdd_ad[3:0]`.
 pub const PWCTRL7: u8 = 0xA7;
 
-/// Vreg1a Voltage Control / Power Control 2 (Section 6.4.4, p.168).
-/// 1 parameter: vreg1_vbp_d[6:0]. Default 0x3C.
+/// Power Control 2, the VREG1A and VREG1B voltages (Section 6.4.4, p.168).
+/// 1 parameter: `vreg1_vbp_d[6:0]`, 0x3C after a reset.
 pub const PWCTRL2: u8 = 0xC3;
 
-/// Vreg1b Voltage Control / Power Control 3 (Section 6.4.5, p.169).
-/// 1 parameter: vreg1_vbn_d[6:0]. Default 0x3C.
+/// Power Control 3, the VREG2A and VREG2B voltages (Section 6.4.5, p.169).
+/// 1 parameter: `vreg1_vbn_d[6:0]`, 0x3C after a reset.
 pub const PWCTRL3: u8 = 0xC4;
 
-/// Vreg2a Voltage Control / Power Control 4 (Section 6.4.6, p.170).
-/// 1 parameter: vrh[5:0]. Default 0x28.
+/// Power Control 4, the VREG1A and VREG2A voltages (Section 6.4.6, p.170).
+/// 1 parameter: `vrh[5:0]`, 0x28 after a reset.
 pub const PWCTRL4: u8 = 0xC9;
 
 /// Frame Rate (Section 6.4.1, p.164).
-/// 3 parameters: DINV[2:0]|RTN1[3:0], RTN2[7:0], (third byte per table).
+/// The first parameter has the inversion mode, `DINV`, in its upper bits.
 pub const FRMCTR1: u8 = 0xE8;
 
 /// SPI 2-data control (Section 6.4.2, p.166).
-/// 1 parameter: 2data_en|2data_mdt.
+/// 1 parameter: `2data_en`, `2data_mdt[2:0]`.
 pub const SPI2EN: u8 = 0xE9;
 
-/// Charge Pump Frequent Control (table at p.95, cmd 0xEC).
-/// 4 parameters covering avdd/avee/vcl/vgh/vgl clock dividers.
+/// Charge Pump Frequency Control (Section 6.1, p.95).
+/// 3 parameters: the clocks of AVDD and AVEE, VCL, and VGH and VGL.
 pub const CHGPUMP: u8 = 0xEC;
 
-/// Inner (Inter) Register Enable 1 (Section 6.4.8, p.172). No parameters.
-/// **Must be sent before any Level 3 / vendor command.** Pair with [`INREGEN2`].
+/// Inter Register Enable 1 (Section 6.4.8, p.172). No parameters.
+/// Send it and then [`INREGEN2`] before any level 3 command. Only a reset ends
+/// this.
 pub const INREGEN1: u8 = 0xFE;
 
-/// Inner (Inter) Register Enable 2 (Section 6.4.9, p.173). No parameters.
-/// **Must be sent after [`INREGEN1`] before any Level 3 / vendor command.**
+/// Inter Register Enable 2 (Section 6.4.9, p.173). No parameters.
+/// Send it right after [`INREGEN1`].
 pub const INREGEN2: u8 = 0xEF;
 
 /// SET_GAMMA1 — gamma correction set 1 (Section 6.4.10, p.174). 6 parameters.
@@ -257,5 +264,5 @@ pub const SET_GAMMA4: u8 = 0xF3;
 // Misc
 // ---------------------------------------------------------------------------
 
-/// No Operation. Listed in command-list tables as 00h with no effect.
+/// No Operation. Not in the datasheet.
 pub const NOP: u8 = 0x00;
