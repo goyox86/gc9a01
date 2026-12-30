@@ -7,9 +7,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 While the crate is pre-`1.0`, breaking changes bump the **minor**
 version (`0.y`), per SemVer's `0.x` rule.
 
-## [0.1.0] - 2026-12-30
+## [0.3.0] - 2026-12-30
 
-Initial release.
+A new driver, with a different API. A **minor** (breaking) bump. Versions 0.1
+and 0.2 are [Sam Kent's driver](https://github.com/samjkent/gc9a01).
+
+To move from 0.2:
+
+- Implement `ControllerInterface` for your SPI bus, CS and DC, and
+  `ResetInterface` for the reset line. The README has an example for SPI.
+- Replace `GC9A01::new` and `setup` with `Gc9a01::builder` and `build`.
+- Pass your panel's vendor settings with `with_init_commands`. 0.2 always sent
+  its own.
+- Use `embedded-hal` 1.0 and `embedded-graphics` 0.8.
 
 ### Added
 

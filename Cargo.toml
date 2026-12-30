@@ -1,7 +1,7 @@
 [package]
 edition = "2024"
 name = "gc9a01"
-version = "0.1.0"
+version = "0.3.0"
 description = "A Rust driver for the GalaxyCore GC9A01A TFT-LCD display controller"
 license = "MIT OR Apache-2.0"
 keywords = ["embedded", "driver", "display", "gc9a01", "no_std"]
