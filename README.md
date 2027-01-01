@@ -9,6 +9,7 @@ A `no_std` driver for the GalaxyCore GC9A01A display controller (up to 240x240,
   `ResetInterface`.
 - `embedded-graphics` `DrawTarget`, with or without a framebuffer.
 - Sends only the rectangle that changed.
+- Blocking or async flushes, with `flush()` or `flush_async()`.
 - Framebuffer read-back through `ReadbackTarget`.
 - `Rgb565` with `ColorMode::Rgb565`, `Rgb888` with `ColorMode::Rgb666`.
 - Your panel's own init sequence, with `with_init_commands()`.
@@ -113,6 +114,8 @@ impl<SPI: SpiDevice, DC: OutputPin> ControllerInterface for SpiInterface<SPI, DC
 
 `send_pixels()` may be called several times per window. Send RAMWR (`0x2C`) only
 for the first pixels after a command, and continue from there in later calls.
+
+For `flush_async()`, also implement `AsyncControllerInterface`.
 
 `ResetInterface::reset()` must hold the line low for at least 10 µs, then wait
 120 ms.

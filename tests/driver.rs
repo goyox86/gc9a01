@@ -8,10 +8,12 @@ use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use embedded_graphics_readback::ReadbackTarget;
 use gc9a01::commands;
 use gc9a01::{
-    ColorMode, ControllerInterface, DisplaySize, Framebuffer, Gc9a01, Gc9a01Color, ResetInterface,
-    framebuffer_size,
+    AsyncControllerInterface, ColorMode, ControllerInterface, DisplaySize, Framebuffer, Gc9a01,
+    Gc9a01Color, ResetInterface, framebuffer_size,
 };
 use std::cell::RefCell;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 // ---------------------------------------------------------------------------
 // Mock interface that records all commands sent
@@ -64,6 +66,31 @@ impl ControllerInterface for MockInterface {
         self.calls.borrow_mut().push(Call::Pixels(pixels.to_vec()));
         Ok(())
     }
+}
+
+impl AsyncControllerInterface for MockInterface {
+    async fn send_command_with_data_async(&mut self, cmd: u8, data: &[u8]) -> Result<(), ()> {
+        yield_once().await;
+        self.send_command_with_data(cmd, data)
+    }
+
+    async fn send_pixels_async(&mut self, pixels: &[u8]) -> Result<(), ()> {
+        yield_once().await;
+        self.send_pixels(pixels)
+    }
+}
+
+/// Pending once, as a bus that is still sending.
+async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|_| {
+        if std::mem::replace(&mut yielded, true) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 struct MockReset;
@@ -1436,4 +1463,73 @@ fn whole_frame_flushes_send_one_frame_of_a_larger_framebuffer() {
     assert_eq!(sent(&log), FRAME);
     display.flush_front().unwrap();
     assert_eq!(sent(&log), FRAME);
+}
+
+// ---------------------------------------------------------------------------
+// Async flush
+// ---------------------------------------------------------------------------
+
+/// Polls `future` to its end, at most `polls` times.
+fn run<F: Future>(future: F, polls: usize) -> Option<F::Output> {
+    let mut future = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    (0..polls).find_map(|_| match future.as_mut().poll(&mut cx) {
+        Poll::Ready(output) => Some(output),
+        Poll::Pending => None,
+    })
+}
+
+/// Draws each of `areas`, and checks that both flushes send the same.
+fn flushes_send_the_same<const FB: usize>(width: u16, height: u16, areas: &[(i32, i32, u32, u32)]) {
+    let (mut blocking, blocking_log) = buffered::<FB>(width, height);
+    let (mut display, log) = buffered::<FB>(width, height);
+    for &(x, y, w, h) in areas {
+        let area = Rectangle::new(Point::new(x, y), Size::new(w, h));
+        let colors = || {
+            area.points()
+                .map(|p| Rgb565::new(p.x as u8 & 31, p.y as u8 & 63, 9))
+        };
+        blocking.fill_contiguous(&area, colors()).unwrap();
+        display.fill_contiguous(&area, colors()).unwrap();
+        blocking.flush().unwrap();
+        run(display.flush_async(), 100).unwrap().unwrap();
+        let sent = log.take();
+        assert!(!sent.is_empty());
+        assert!(sent == blocking_log.take(), "{area:?}");
+        assert!(display.is_clean());
+    }
+    run(display.flush_async(), 1).unwrap().unwrap();
+    assert!(log.borrow().is_empty());
+}
+
+#[test]
+fn async_flush_sends_what_flush_sends() {
+    flushes_send_the_same::<{ 240 * 240 * 2 }>(
+        240,
+        240,
+        &[
+            (0, 0, 240, 240),
+            (0, 5, 240, 3),
+            (7, 3, 1, 1),
+            (239, 239, 1, 1),
+            (3, 2, 200, 230),
+            (1, 0, 239, 240),
+        ],
+    );
+    // Rows wider than the driver's 2048-byte stage.
+    flushes_send_the_same::<{ 1100 * 3 * 2 }>(1100, 3, &[(2, 0, 1098, 3)]);
+}
+
+#[test]
+fn a_dropped_async_flush_is_sent_again() {
+    let (mut display, log) = buffered_8x6();
+    display.clear(Rgb565::RED).unwrap();
+    // Both window commands, and then waiting to send the pixels.
+    assert!(run(display.flush_async(), 3).is_none());
+    assert!(!display.is_clean());
+    log.borrow_mut().clear();
+    run(display.flush_async(), 100).unwrap().unwrap();
+    let mut want = window(0, 7, 0, 5).to_vec();
+    want.push(red(8 * 6));
+    assert_eq!(*log.borrow(), want);
 }

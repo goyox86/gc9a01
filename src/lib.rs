@@ -144,6 +144,25 @@ pub trait ControllerInterface {
     fn send_pixels(&mut self, pixels: &[u8]) -> Result<(), Self::Error>;
 }
 
+/// A [`ControllerInterface`] that can also send without blocking, such as over DMA.
+///
+/// The methods do what their blocking counterparts do. Like there, D/CX may only
+/// change once the bus has sent everything before, also after a future was
+/// dropped early.
+pub trait AsyncControllerInterface: ControllerInterface {
+    /// Send a command byte followed by data parameters.
+    fn send_command_with_data_async(
+        &mut self,
+        cmd: u8,
+        data: &[u8],
+    ) -> impl Future<Output = Result<(), Self::Error>>;
+
+    /// Send pixel data to the display RAM, with RAMWR (0x2C) only before the
+    /// first pixels after a command.
+    fn send_pixels_async(&mut self, pixels: &[u8])
+    -> impl Future<Output = Result<(), Self::Error>>;
+}
+
 /// Hardware reset control for the GC9A01A.
 pub trait ResetInterface {
     /// What a failed reset returns.
@@ -333,6 +352,23 @@ fn run_init<IFACE: ControllerInterface, DELAY: DelayNs>(
     Ok(())
 }
 
+/// The commands that set a window, with their parameters.
+pub(crate) fn window_commands(
+    x_start: u16,
+    y_start: u16,
+    x_end: u16,
+    y_end: u16,
+) -> [(u8, [u8; 4]); 2] {
+    let range = |start: u16, end: u16| {
+        let ([a, b], [c, d]) = (start.to_be_bytes(), end.to_be_bytes());
+        [a, b, c, d]
+    };
+    [
+        (commands::CASET, range(x_start, x_end)),
+        (commands::RASET, range(y_start, y_end)),
+    ]
+}
+
 // ---------------------------------------------------------------------------
 // Methods available on ALL variants
 // ---------------------------------------------------------------------------
@@ -403,24 +439,10 @@ where
         x_end: u16,
         y_end: u16,
     ) -> DriverResult<(), IFACE, RST> {
-        self.send_command_with_data(
-            commands::CASET,
-            &[
-                (x_start >> 8) as u8,
-                (x_start & 0xFF) as u8,
-                (x_end >> 8) as u8,
-                (x_end & 0xFF) as u8,
-            ],
-        )?;
-        self.send_command_with_data(
-            commands::RASET,
-            &[
-                (y_start >> 8) as u8,
-                (y_start & 0xFF) as u8,
-                (y_end >> 8) as u8,
-                (y_end & 0xFF) as u8,
-            ],
-        )
+        for (cmd, range) in window_commands(x_start, y_start, x_end, y_end) {
+            self.send_command_with_data(cmd, &range)?;
+        }
+        Ok(())
     }
 
     /// Convenience: set window to full display and send pixels.
