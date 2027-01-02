@@ -7,6 +7,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 While the crate is pre-`1.0`, breaking changes bump the **minor**
 version (`0.y`), per SemVer's `0.x` rule.
 
+## [Unreleased]
+
+### Added
+
+- **`flush_async`** in the single-buffered mode, over an
+  `AsyncControllerInterface`.
+
 ## [0.3.0] - 2026-12-30
 
 A new driver, with a different API. A **minor** (breaking) bump. Versions 0.1

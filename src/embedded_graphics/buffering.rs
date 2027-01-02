@@ -6,7 +6,10 @@ use alloc::boxed::Box;
 use core::marker::PhantomData;
 
 use super::Gc9a01Color;
-use crate::{ControllerInterface, DriverError, DriverResult, Gc9a01, ResetInterface};
+use crate::{
+    AsyncControllerInterface, ControllerInterface, DriverError, DriverResult, Gc9a01,
+    ResetInterface, window_commands,
+};
 
 // ---------------------------------------------------------------------------
 // Framebuffer
@@ -210,16 +213,7 @@ where
             x_max,
             y_min,
             y_max,
-        } = self.buffer.dirty;
-        // Rows that start and end on a word: memcpy goes a byte at a time
-        // otherwise on some targets.
-        let unit = match COLOR::BYTES_PER_PIXEL % 4 {
-            0 => 1,
-            2 => 2,
-            _ => 4,
-        };
-        let x_min = x_min & !(unit - 1);
-        let x_max = (x_max | (unit - 1)).min(self.config.width - 1);
+        } = self.flush_region();
         let stride = self.config.width as usize * COLOR::BYTES_PER_PIXEL;
         self.set_window(x_min, y_min, x_max, y_max)?;
         if x_min > 0 || x_max < self.config.width - 1 {
@@ -263,6 +257,82 @@ where
 
         self.buffer.dirty.reset();
         Ok(())
+    }
+
+    /// [`flush`](Self::flush) that lets other tasks run while the bus sends.
+    ///
+    /// The region stays dirty until all of it is sent, so dropping the future
+    /// early loses nothing: the next flush sends it again.
+    pub async fn flush_async(&mut self) -> DriverResult<(), IFACE, RST>
+    where
+        IFACE: AsyncControllerInterface,
+    {
+        if self.buffer.dirty.is_clean() {
+            return Ok(());
+        }
+
+        let DirtyRect {
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+        } = self.flush_region();
+        for (cmd, range) in window_commands(x_min, y_min, x_max, y_max) {
+            self.interface
+                .send_command_with_data_async(cmd, &range)
+                .await
+                .map_err(DriverError::InterfaceError)?;
+        }
+        let stride = self.config.width as usize * COLOR::BYTES_PER_PIXEL;
+        let row = (x_max - x_min + 1) as usize * COLOR::BYTES_PER_PIXEL;
+        let start = y_min as usize * stride + x_min as usize * COLOR::BYTES_PER_PIXEL;
+        let rows = &self.buffer.data[start..y_max as usize * stride + start % stride + row];
+        if row == stride {
+            self.interface
+                .send_pixels_async(rows)
+                .await
+                .map_err(DriverError::InterfaceError)?;
+        } else if row > FLUSH_STAGE {
+            for src in rows.chunks(stride) {
+                self.interface
+                    .send_pixels_async(&src[..row])
+                    .await
+                    .map_err(DriverError::InterfaceError)?;
+            }
+        } else {
+            // Part of each row, gathered into a few sends.
+            let mut stage = Stage([0; FLUSH_STAGE]);
+            for rows in rows.chunks(FLUSH_STAGE / row * stride) {
+                let mut len = 0;
+                for src in rows.chunks(stride) {
+                    stage.0[len..len + row].copy_from_slice(&src[..row]);
+                    len += row;
+                }
+                self.interface
+                    .send_pixels_async(&stage.0[..len])
+                    .await
+                    .map_err(DriverError::InterfaceError)?;
+            }
+        }
+
+        self.buffer.dirty.reset();
+        Ok(())
+    }
+
+    /// The dirty region, widened so that its rows start and end on a word: memcpy
+    /// goes a byte at a time otherwise on some targets.
+    fn flush_region(&self) -> DirtyRect {
+        let unit = match COLOR::BYTES_PER_PIXEL % 4 {
+            0 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        let dirty = self.buffer.dirty;
+        DirtyRect {
+            x_min: dirty.x_min & !(unit - 1),
+            x_max: (dirty.x_max | (unit - 1)).min(self.config.width - 1),
+            ..dirty
+        }
     }
 
     /// Flush the entire framebuffer, ignoring the dirty region.
